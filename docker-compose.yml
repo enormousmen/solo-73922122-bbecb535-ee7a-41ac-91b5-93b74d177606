@@ -7,6 +7,9 @@ services:
       - "8000:8000"
     environment:
       DB_PATH: /data/deploy.db
+      # WAL 高水位（字节）。默认 64KiB：备份长读事务挡住回收、WAL 涨到该值后，
+      # 写请求立即返回 503 可重试；设为 0 关闭闸门，恢复“总是允许写入”。
+      WAL_HIGH_WATERMARK: "65536"
     volumes:
       # 命名卷持久化 SQLite，容器重启/重建后镜像、副本数、管理方均保留
       - drill-data:/data

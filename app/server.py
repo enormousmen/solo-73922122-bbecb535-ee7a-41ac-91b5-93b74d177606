@@ -13,6 +13,7 @@ replica_gen +1（即使数值改回原值也一样），因此“改了再改回
 
 import os
 import sqlite3
+import threading
 from datetime import datetime, timezone
 
 from flask import Flask, g, jsonify, render_template, request
@@ -21,6 +22,34 @@ DB_PATH = os.environ.get(
     "DB_PATH",
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "deploy.db"),
 )
+
+# ---------------------------------------------------------------------------
+# WAL 高水位（演练用，默认 64 KiB，发布/伸缩几次即可触及）
+#
+# 备份连接持有旧快照时，SQLite 无法回收 WAL，WAL 会随每次写入持续增长。
+# 规则：
+# - 一次写入允许把 WAL 推到 >= 高水位（写入前 < 高水位即放行）；
+# - WAL 已 >= 高水位时，后续写入先尝试 checkpoint(TRUNCATE)；
+# - 旧快照挡住回收、checkpoint 后 WAL 仍 >= 高水位 → 立即返回 503
+#   可重试提示，镜像/副本数/管理方/认领/事件全部保持原样；
+# - 备份结束、旧快照释放后，值班员在原网页重试即可恢复写入。
+# 设为 0 表示关闭高水位闸门（恢复“总是允许写入”的原有行为）。
+# ---------------------------------------------------------------------------
+DEFAULT_WAL_HIGH_WATERMARK = 64 * 1024
+
+
+def parse_wal_hwm(raw):
+    """解析高水位配置（字节）；非法值回退默认；0 表示关闭闸门。"""
+    if raw is None:
+        return DEFAULT_WAL_HIGH_WATERMARK
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return DEFAULT_WAL_HIGH_WATERMARK
+    return value if value >= 0 else DEFAULT_WAL_HIGH_WATERMARK
+
+
+WAL_HIGH_WATERMARK = parse_wal_hwm(os.environ.get("WAL_HIGH_WATERMARK"))
 
 DEFAULT_IMAGE = "registry.example/app:1.0.0"
 DEFAULT_REPLICAS = 3
@@ -49,10 +78,12 @@ CREATE TABLE IF NOT EXISTS events (
 
 
 class ApiError(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, *, retryable=False, retry_after=None):
         super().__init__(message)
         self.status = status
         self.message = message
+        self.retryable = retryable
+        self.retry_after = retry_after
 
 
 def now_utc():
@@ -74,6 +105,92 @@ def close_db(_exc=None):
     conn = g.pop("db", None)
     if conn is not None:
         conn.close()
+
+
+# 高水位闸门的串行锁：保证并发写请求对“检查 → checkpoint → 放行/拒绝”
+# 这段判定是原子的，并发请求遵循同一条高水位规则。
+_wal_gate_lock = threading.Lock()
+
+
+def wal_path():
+    return DB_PATH + "-wal"
+
+
+def wal_size_bytes():
+    """当前 WAL 文件大小（字节）；不存在则视为 0。"""
+    try:
+        return os.path.getsize(wal_path())
+    except OSError:
+        return 0
+
+
+def gate_wal_write():
+    """写请求进入事务前的高水位闸门。
+
+    - 高水位为 0 时直接放行（关闭闸门）；
+    - WAL 当前 < 高水位：放行，本次写入可以把 WAL 推到或超过高水位；
+    - WAL 当前 >= 高水位：先尝试 PRAGMA wal_checkpoint(TRUNCATE) 回收；
+      回收后仍 >= 高水位（旧快照挡住）→ 立即抛 503 可重试 ApiError。
+
+    闸门在任何业务写入与事件记录之前执行，因此被拒时
+    镜像、副本数、管理方、认领与事件都保持原样。
+
+    checkpoint 用独立短超时连接执行：被备份旧快照挡住时立即拿到
+    busy 结果并返回 503，而不是在写连接的 busy_timeout 上干等。
+    """
+    hwm = current_wal_hwm()
+    if hwm <= 0:
+        return
+    with _wal_gate_lock:
+        size = wal_size_bytes()
+        if size < hwm:
+            return
+        # 已达高水位：尽力回收。TRUNCATE 会把可回收的 WAL 截短；
+        # 备份连接的旧快照会让 busy/部分页无法回收。
+        helper = sqlite3.connect(DB_PATH, isolation_level=None, timeout=0.2)
+        try:
+            helper.execute("PRAGMA journal_mode=WAL")
+            row = helper.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        finally:
+            helper.close()
+        busy = int(row[0]) if row is not None else 1
+        log_pages = int(row[1]) if row is not None else 0
+        checkpointed = int(row[2]) if row is not None else 0
+        size_after = wal_size_bytes()
+        if size_after < hwm:
+            return
+        raise ApiError(
+            503,
+            "WAL 已达到高水位且暂时无法回收（可能存在备份长读事务持有旧快照），"
+            f"本次写入未执行（WAL={size_after}B，高水位={hwm}B，"
+            f"checkpoint busy={busy}，日志页={log_pages}，已回收页={checkpointed}）；"
+            "请等待备份结束后在原页面重试。",
+            retryable=True,
+            retry_after=5,
+        )
+
+
+def current_wal_hwm():
+    """当前生效的高水位（字节）；优先取应用配置，便于测试覆盖。"""
+    from flask import current_app, has_app_context
+
+    if has_app_context():
+        configured = current_app.config.get("WAL_HIGH_WATERMARK")
+        if configured is not None:
+            return int(configured)
+    return WAL_HIGH_WATERMARK
+
+
+def wal_status():
+    """供状态查询展示的 WAL 信息（只读，不触发 checkpoint）。"""
+    hwm = current_wal_hwm()
+    size = wal_size_bytes()
+    return {
+        "wal_size_bytes": size,
+        "wal_high_watermark_bytes": hwm,
+        "wal_at_high_watermark": hwm > 0 and size >= hwm,
+        "writes_paused": hwm > 0 and size >= hwm,
+    }
 
 
 def init_db():
@@ -141,6 +258,7 @@ def fetch_state(conn):
     return {
         "deployment": serialize(row),
         "events": [dict(e) for e in events],
+        "wal": wal_status(),
     }
 
 
@@ -172,12 +290,21 @@ def parse_release_payload(data):
 
 def create_app():
     app = Flask(__name__)
+    app.config["WAL_HIGH_WATERMARK"] = WAL_HIGH_WATERMARK
     app.teardown_appcontext(close_db)
     init_db()
 
     @app.errorhandler(ApiError)
     def handle_api_error(err):
-        return jsonify({"ok": False, "error": err.message}), err.status
+        resp = jsonify({
+            "ok": False,
+            "error": err.message,
+            "retryable": err.retryable,
+        })
+        resp.status_code = err.status
+        if err.retryable and err.retry_after is not None:
+            resp.headers["Retry-After"] = str(err.retry_after)
+        return resp
 
     # ---------- 页面 ----------
 
@@ -193,7 +320,13 @@ def create_app():
     def pipeline_page():
         return render_template("role.html", role="pipeline")
 
-    # ---------- 状态查询 ----------
+    # ---------- 健康检查（不经高水位闸门，始终照常响应） ----------
+
+    @app.get("/healthz")
+    def healthz():
+        return jsonify({"ok": True, "status": "healthy", **wal_status()})
+
+    # ---------- 状态查询（只读，不经高水位闸门） ----------
 
     @app.get("/api/state")
     def api_state():
@@ -204,6 +337,7 @@ def create_app():
     @app.post("/api/reset")
     def api_reset():
         conn = get_db()
+        gate_wal_write()
         conn.execute("BEGIN IMMEDIATE")
         try:
             conn.execute(
@@ -227,6 +361,7 @@ def create_app():
     @app.post("/api/scaler/read")
     def api_scaler_read():
         conn = get_db()
+        gate_wal_write()
         conn.execute("BEGIN IMMEDIATE")
         try:
             row = conn.execute("SELECT * FROM deployment WHERE id=1").fetchone()
@@ -255,6 +390,7 @@ def create_app():
             raise ApiError(400, "replicas 必须是 >= 0 的整数")
 
         conn = get_db()
+        gate_wal_write()
         conn.execute("BEGIN IMMEDIATE")
         try:
             row = conn.execute("SELECT * FROM deployment WHERE id=1").fetchone()
@@ -289,6 +425,7 @@ def create_app():
     @app.post("/api/handover")
     def api_handover():
         conn = get_db()
+        gate_wal_write()
         conn.execute("BEGIN IMMEDIATE")
         try:
             row = conn.execute("SELECT * FROM deployment WHERE id=1").fetchone()
@@ -341,6 +478,7 @@ def create_app():
     def api_pipeline_release():
         image, replicas = parse_release_payload(request.get_json(silent=True))
         conn = get_db()
+        gate_wal_write()
         conn.execute("BEGIN IMMEDIATE")
         try:
             row = conn.execute("SELECT * FROM deployment WHERE id=1").fetchone()

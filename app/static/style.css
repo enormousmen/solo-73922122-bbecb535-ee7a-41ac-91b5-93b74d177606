@@ -99,6 +99,8 @@ input:focus { outline: 2px solid #93c5fd; border-color: #2563eb; }
 .badge.claim-valid { background: #dcfce7; color: #166534; }
 .badge.claim-invalid { background: #fee2e2; color: #991b1b; }
 .badge.claim-none { background: #e5e7eb; color: #4b5563; }
+.badge.wal-ok { background: #dbeafe; color: #1e40af; }
+.badge.wal-blocked { background: #ffedd5; color: #9a3412; }
 
 .poll-dot {
   display: inline-block;
@@ -141,6 +143,18 @@ table.events th { color: #6b7280; font-weight: 600; font-size: 12px; }
 .toast.ok { background: #16a34a; }
 .toast.err { background: #dc2626; }
 .toast.hidden { display: none; }
+.toast-retry {
+  margin-left: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  background: #fff;
+  color: #b91c1c;
+  border-radius: 7px;
+  padding: 5px 12px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.toast-retry:hover { background: #fef2f2; }
 
 @media (max-width: 760px) {
   .state-grid { grid-template-columns: 1fr; }

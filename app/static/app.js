@@ -7,13 +7,32 @@ function el(id) {
   return document.getElementById(id);
 }
 
-function toast(message, ok = true) {
+function toast(message, ok = true, retry = null) {
   const box = el("toast");
   if (!box) return;
-  box.textContent = message;
+  box.textContent = "";
+  const msg = document.createElement("span");
+  msg.textContent = message;
+  box.appendChild(msg);
+  if (retry) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "toast-retry";
+    btn.textContent = "备份已结束，重试";
+    btn.addEventListener("click", () => {
+      box.classList.add("hidden");
+      retry.onRetry();
+    });
+    box.appendChild(btn);
+  }
   box.className = `toast ${ok ? "ok" : "err"}`;
   clearTimeout(box._timer);
-  box._timer = setTimeout(() => box.classList.add("hidden"), 5000);
+  // 阻断可能持续整个备份窗口，可重试提示保留更久；普通提示 5 秒后消失。
+  box._timer = setTimeout(() => box.classList.add("hidden"), retry ? 30000 : 5000);
+}
+
+function formatKiB(numBytes) {
+  return `${(numBytes / 1024).toFixed(1)} KiB`;
 }
 
 async function callApi(url, body) {
@@ -26,6 +45,8 @@ async function callApi(url, body) {
   if (!resp.ok || data.ok === false) {
     const err = new Error(data.error || `HTTP ${resp.status}`);
     err.payload = data;
+    err.status = resp.status;
+    err.retryable = data.retryable === true;
     throw err;
   }
   return data;
@@ -51,6 +72,24 @@ function renderState(data) {
     claimEl.innerHTML =
       `<span class="badge claim-invalid">已失效</span> 认领副本数=${d.claim.replicas}` +
       `（代次 ${d.claim.gen}），当前代次 ${d.replica_gen}，需重新读取`;
+  }
+
+  const walEl = el("st-wal");
+  if (walEl && data.wal) {
+    const w = data.wal;
+    if (w.wal_high_watermark_bytes === 0) {
+      walEl.innerHTML =
+        '<span class="badge claim-none">闸门关闭</span> 未启用高水位（WAL_HIGH_WATERMARK=0）';
+    } else if (w.wal_at_high_watermark) {
+      walEl.innerHTML =
+        `<span class="badge wal-blocked">写入已暂停</span> WAL=${formatKiB(w.wal_size_bytes)}` +
+        ` ≥ 高水位=${formatKiB(w.wal_high_watermark_bytes)}，写入返回 503 可重试；` +
+        "备份结束后用提示中的“重试”按钮恢复";
+    } else {
+      walEl.innerHTML =
+        `<span class="badge wal-ok">放行中</span> WAL=${formatKiB(w.wal_size_bytes)}` +
+        ` / 高水位=${formatKiB(w.wal_high_watermark_bytes)}`;
+    }
   }
 
   // 角色相关控件状态
@@ -114,9 +153,17 @@ function bind() {
       renderState(data);
       if (okMsg) toast(okMsg, true);
     } catch (err) {
-      toast(err.message, false);
-      if (err.payload) renderState(err.payload);
+      // 错误响应只有在带 deployment 快照时才渲染，避免覆盖当前页面状态。
+      if (err.payload && err.payload.deployment) renderState(err.payload);
       else refresh();
+      if (err.retryable) {
+        // WAL 高水位 503：数据未改动，备份结束后可原样重发同一请求。
+        toast(`${err.message}（状态查询不受影响）`, false, {
+          onRetry: () => safe(fn, okMsg),
+        });
+      } else {
+        toast(err.message, false);
+      }
     }
   };
 
