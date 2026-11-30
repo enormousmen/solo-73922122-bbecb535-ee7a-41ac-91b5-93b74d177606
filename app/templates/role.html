@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% set is_scaler = role == 'scaler' %}
+{% block title %}{{ '扩缩容器' if is_scaler else '发布流水线' }} · 接管演练{% endblock %}
+{% block content %}
+
+<section class="card role-head {{ 'role-scaler' if is_scaler else 'role-pipeline' }}">
+  <h2>{{ '📈 扩缩容器（autoscaler）' if is_scaler else '🚢 发布流水线（pipeline）' }}</h2>
+  <p>
+    {% if is_scaler %}
+    先读取副本数并认领，等待流水线确认交接；交接完成后由此方独占副本伸缩权。
+    {% else %}
+    接管前照常发布镜像与副本数；扩缩容器有效认领后确认交接。交接后只能单独换镜像，带副本数的发布单会整单退回。
+    {% endif %}
+  </p>
+</section>
+
+{% include "_state.html" %}
+
+{% if is_scaler %}
+<section class="card">
+  <h3>1. 读取副本数并认领</h3>
+  <p class="hint">认领快照 = 当前副本数 + 副本代次。任一副本写入（含改回原值）都会推进代次使认领失效；只换镜像不影响认领。</p>
+  <div class="actions">
+    <button class="btn primary" id="read-btn">读取副本数并认领</button>
+  </div>
+</section>
+
+<section class="card">
+  <h3>2. 伸缩副本数（仅交接后可用）</h3>
+  <div class="form-row">
+    <label>目标副本数 <input type="number" id="scale-replicas" min="0" step="1" placeholder="例如 5"></label>
+    <button class="btn primary" id="scale-btn">提交伸缩</button>
+  </div>
+  <p class="hint" id="scale-hint"></p>
+</section>
+{% else %}
+<section class="card">
+  <h3>1. 发布</h3>
+  <div class="form-row">
+    <label>镜像 image <input type="text" id="release-image" placeholder="registry.example/app:1.1.0"></label>
+  </div>
+  <div class="form-row">
+    <label>副本数 replicas（留空 = 本单不提交副本数） <input type="number" id="release-replicas" min="0" step="1" placeholder="留空表示只发镜像"></label>
+  </div>
+  <div class="actions">
+    <button class="btn primary" id="release-btn">提交发布单</button>
+  </div>
+  <p class="hint" id="release-hint"></p>
+</section>
+
+<section class="card">
+  <h3>2. 确认交接</h3>
+  <p class="hint">仅当扩缩容器持有<b>有效认领</b>（读取后副本数从未被修改）时可交接。交接保留现有镜像与副本数。</p>
+  <div class="actions">
+    <button class="btn warn" id="handover-btn" disabled>确认交接给扩缩容器</button>
+    <button class="btn danger" id="reset-btn">重置演练</button>
+  </div>
+</section>
+{% endif %}
+
+{% include "_events.html" %}
+
+<div id="toast" class="toast hidden"></div>
+{% endblock %}
+{% block scripts %}
+<script>window.ROLE = "{{ role }}";</script>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+{% endblock %}

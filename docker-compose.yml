@@ -1,0 +1,21 @@
+services:
+  takeover-drill:
+    build: ./app
+    image: deployment-takeover-drill:latest
+    container_name: deployment-takeover-drill
+    ports:
+      - "8000:8000"
+    environment:
+      DB_PATH: /data/deploy.db
+    volumes:
+      # 命名卷持久化 SQLite，容器重启/重建后镜像、副本数、管理方均保留
+      - drill-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/state')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  drill-data:

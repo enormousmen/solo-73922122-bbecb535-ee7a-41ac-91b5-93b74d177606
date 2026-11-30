@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}总览 · Deployment 接管演练{% endblock %}
+{% block content %}
+<section class="card">
+  <h2>演练说明</h2>
+  <ol class="rules">
+    <li><b>接管前</b>：发布流水线（pipeline）是管理方，可正常发布镜像、调整副本数。</li>
+    <li><b>读取认领</b>：扩缩容器先读取当前副本数并认领；认领只在「读取后的副本数始终未变」时有效——中途被改过（哪怕改回原值）都会失效，必须重新读取认领。</li>
+    <li><b>单独换镜像</b>：只换镜像不影响副本代次，认领继续有效。</li>
+    <li><b>确认交接</b>：流水线凭有效认领先确认交接；交接保留现有镜像与副本数，此后只有扩缩容器能伸缩。</li>
+    <li><b>迟到发布</b>：交接后流水线若还提交副本数，<b>整份发布单退回，镜像保持原样</b>；只换镜像的发布照常生效。</li>
+    <li><b>持久化</b>：重启服务后当前镜像、副本数和管理方均保留。</li>
+  </ol>
+  <div class="actions">
+    <a class="btn primary" href="/scaler" target="_blank">打开扩缩容器标签页 ↗</a>
+    <a class="btn primary" href="/pipeline" target="_blank">打开发布流水线标签页 ↗</a>
+    <button class="btn danger" id="reset-btn">重置演练</button>
+  </div>
+</section>
+
+{% include "_state.html" %}
+{% include "_events.html" %}
+{% endblock %}
+{% block scripts %}
+<script>window.ROLE = "overview";</script>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+{% endblock %}

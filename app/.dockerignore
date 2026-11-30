@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+deploy.db
+deploy.db-wal
+deploy.db-shm
+.venv/
+tests/
+*.md

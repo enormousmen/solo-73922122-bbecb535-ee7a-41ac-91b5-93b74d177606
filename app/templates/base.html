@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Deployment 接管演练{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header>
+    <div class="brand">🛡️ Deployment 接管演练 <span>Flask · SQLite · 单 Deployment 双角色</span></div>
+    <nav>
+      <a href="/" class="{% if request.path == '/' %}active{% endif %}">总览</a>
+      <a href="/scaler" class="{% if request.path == '/scaler' %}active{% endif %}">扩缩容器标签页</a>
+      <a href="/pipeline" class="{% if request.path == '/pipeline' %}active{% endif %}">发布流水线标签页</a>
+    </nav>
+  </header>
+
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer>
+    演练数据保存在 SQLite（容器内 /data/deploy.db），重启后保留当前镜像、副本数与管理方。
+    建议用两个浏览器标签页分别打开 <a href="/scaler">/scaler</a> 和 <a href="/pipeline">/pipeline</a> 同步操作。
+  </footer>
+
+  {% block scripts %}{% endblock %}
+</body>
+</html>
